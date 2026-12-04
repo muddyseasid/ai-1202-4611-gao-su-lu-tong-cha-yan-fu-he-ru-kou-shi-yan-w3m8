@@ -93,6 +93,28 @@ def build_tol_parser() -> argparse.ArgumentParser:
     p_fb.add_argument("--note", default="cli_confirmed", help="反馈备注")
     p_fb.add_argument("--at", default="2026-12-02T11:15:00Z", help="反馈时间戳")
 
+    p_layers = sub.add_parser("layers", help="列出实验层配比版本台账（含拍照快审一成/五成）")
+    p_layers.add_argument("--at", default="", help="按该时刻解析当前生效版本（可选）")
+
+    p_ratio = sub.add_parser("set-ratio", help="签发实验层配比新版本（如拍照快审 10%% -> 50%%）并使旧回执失效")
+    p_ratio.add_argument("--layer", required=True, help="实验层名（如 photo_quick_review / 拍照快审）")
+    p_ratio.add_argument("--ratio", required=True, help="目标实验组配比：0.10 或 10%% 或 10")
+    p_ratio.add_argument("--version", type=int, default=None, help="新版本号（缺省自动 +1）")
+    p_ratio.add_argument("--effective-from", default=None, help="配比生效时间（ISO-8601）")
+    p_ratio.add_argument("--window-hours", type=float, default=0.0, help="护栏观测窗口小时数（0 表示不裁剪）")
+    p_ratio.add_argument("--salt", default=None, help="分桶盐（默认沿用 tol-exp-v1 保持哈希环稳定）")
+    p_ratio.add_argument("--label", default="", help="改版说明")
+    p_ratio.add_argument("--at", default="2026-12-03T00:00:00Z", help="签发时间戳")
+
+    p_trip = sub.add_parser("trip-breaker", help="手工触发（可分层）保护熔断")
+    p_trip.add_argument("--reason", default="TOL_CLI_MANUAL_TRIP", help="熔断原因")
+    p_trip.add_argument("--layer", default="", help="实验层名（缺省为全局熔断）")
+    p_trip.add_argument("--at", default="2026-12-03T00:00:00Z", help="操作时间戳")
+
+    p_reset = sub.add_parser("reset-breaker", help="重置（可分层）保护熔断开关")
+    p_reset.add_argument("--layer", default="", help="实验层名（缺省为全局熔断）")
+    p_reset.add_argument("--at", default="2026-12-03T00:00:00Z", help="操作时间戳")
+
     return parser
 
 
@@ -214,6 +236,35 @@ def run_tol_cli(argv: Optional[Sequence[str]] = None) -> int:
 
         if ns.command == "feedback":
             _print_tol_json(pipe.submit_tol_feedback(ns.receipt_id, ns.note, ns.at))
+            return 0
+
+        if ns.command == "layers":
+            _print_tol_json({"layers": pipe.list_experiment_layers(ns.at)})
+            return 0
+
+        if ns.command == "set-ratio":
+            payload: Dict[str, Any] = {
+                "layer_id": ns.layer,
+                "ratio": ns.ratio,
+                "window_hours": ns.window_hours,
+                "label": ns.label,
+                "at": ns.at,
+            }
+            if ns.version is not None:
+                payload["version"] = ns.version
+            if ns.effective_from:
+                payload["effective_from"] = ns.effective_from
+            if ns.salt:
+                payload["salt"] = ns.salt
+            _print_tol_json(pipe.publish_experiment_ratio(payload, ns.at))
+            return 0
+
+        if ns.command == "trip-breaker":
+            _print_tol_json(pipe.trip_tol_breaker(ns.reason, ns.at, layer=ns.layer))
+            return 0
+
+        if ns.command == "reset-breaker":
+            _print_tol_json(pipe.reset_tol_breaker(ns.at, layer=ns.layer))
             return 0
 
         return 2

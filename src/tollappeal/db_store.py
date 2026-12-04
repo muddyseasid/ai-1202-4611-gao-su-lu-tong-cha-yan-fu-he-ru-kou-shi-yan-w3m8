@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 DEFAULT_TOL_DB_REL = Path("data/tollappeal_ledger.sqlite3")
-TOL_EDITION_SLOTS: Tuple[str, ...] = ("lexicon", "catalog", "restriction", "telemetry")
+TOL_EDITION_SLOTS: Tuple[str, ...] = ("lexicon", "catalog", "restriction", "telemetry", "experiment")
 
 
 def resolve_tol_db_path(explicit_path: Optional[str] = None) -> Path:
@@ -20,7 +20,7 @@ def resolve_tol_db_path(explicit_path: Optional[str] = None) -> Path:
 
 
 def _build_tol_schema_statements() -> Tuple[str, ...]:
-    """构造高速绿通查验复核入口实验所需的 9 张业务与版本台账表 DDL。"""
+    """构造高速绿通查验复核入口实验所需的业务与版本台账表 DDL（含实验层配比版本表）。"""
     return (
         """
         CREATE TABLE IF NOT EXISTS tol_edition_ledger (
@@ -93,7 +93,10 @@ def _build_tol_schema_statements() -> Tuple[str, ...]:
             tol_arrived_at TEXT NOT NULL,
             tol_exp_arm TEXT NOT NULL,
             tol_arm_impr INTEGER NOT NULL,
-            tol_arm_fail INTEGER NOT NULL
+            tol_arm_fail INTEGER NOT NULL,
+            tol_layer TEXT NOT NULL DEFAULT '',
+            tol_ratio_version INTEGER,
+            tol_expected_ratio REAL
         )
         """,
         """
@@ -105,7 +108,8 @@ def _build_tol_schema_statements() -> Tuple[str, ...]:
             tol_editions_json TEXT NOT NULL,
             tol_edition_digest TEXT NOT NULL,
             tol_result_ids_json TEXT NOT NULL,
-            tol_feedback_cnt INTEGER NOT NULL DEFAULT 0
+            tol_feedback_cnt INTEGER NOT NULL DEFAULT 0,
+            tol_layer_versions_json TEXT NOT NULL DEFAULT '{}'
         )
         """,
         """
@@ -115,9 +119,54 @@ def _build_tol_schema_statements() -> Tuple[str, ...]:
             tol_updated_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS tol_experiment_layer_state (
+            tol_layer_id TEXT PRIMARY KEY,
+            tol_display_name TEXT NOT NULL DEFAULT '',
+            tol_current_version INTEGER NOT NULL DEFAULT 1,
+            tol_updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS tol_experiment_layer_versions (
+            tol_layer_id TEXT NOT NULL,
+            tol_version INTEGER NOT NULL,
+            tol_ratio REAL NOT NULL,
+            tol_salt TEXT NOT NULL,
+            tol_effective_from TEXT NOT NULL,
+            tol_window_hours REAL NOT NULL DEFAULT 0.0,
+            tol_srm_limit REAL NOT NULL DEFAULT 6.635,
+            tol_err_limit REAL NOT NULL DEFAULT 0.05,
+            tol_label TEXT NOT NULL DEFAULT '',
+            tol_config_json TEXT NOT NULL,
+            tol_published_at TEXT NOT NULL,
+            PRIMARY KEY (tol_layer_id, tol_version)
+        )
+        """,
         "CREATE INDEX IF NOT EXISTS idx_tol_tel_item ON tol_telemetry_feed (lane_id, tol_sampled_at)",
+        "CREATE INDEX IF NOT EXISTS idx_tol_tel_layer ON tol_telemetry_feed (tol_layer, tol_sampled_at)",
         "CREATE INDEX IF NOT EXISTS idx_tol_rest_item ON tol_restriction_rules (lane_id, tol_is_blocked)",
     )
+
+
+def _tol_column_names(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _tol_migrate_schema(conn: sqlite3.Connection) -> None:
+    """对早期快照数据库做 additive 列迁移（新表已由 CREATE IF NOT EXISTS 建立）。"""
+    tol_tel_cols = _tol_column_names(conn, "tol_telemetry_feed")
+    if tol_tel_cols and "tol_layer" not in tol_tel_cols:
+        conn.execute("ALTER TABLE tol_telemetry_feed ADD COLUMN tol_layer TEXT NOT NULL DEFAULT ''")
+    if tol_tel_cols and "tol_ratio_version" not in tol_tel_cols:
+        conn.execute("ALTER TABLE tol_telemetry_feed ADD COLUMN tol_ratio_version INTEGER")
+    if tol_tel_cols and "tol_expected_ratio" not in tol_tel_cols:
+        conn.execute("ALTER TABLE tol_telemetry_feed ADD COLUMN tol_expected_ratio REAL")
+    tol_rcp_cols = _tol_column_names(conn, "tol_issued_receipts")
+    if tol_rcp_cols and "tol_layer_versions_json" not in tol_rcp_cols:
+        conn.execute(
+            "ALTER TABLE tol_issued_receipts ADD COLUMN tol_layer_versions_json TEXT NOT NULL DEFAULT '{}'"
+        )
 
 
 class TollAuditLedger:
@@ -143,8 +192,17 @@ class TollAuditLedger:
 
     def initialize_tol_schema(self, init_at: str = "2026-12-01T00:00:00Z") -> None:
         with self._tol_conn:
-            for ddl_sql in _build_tol_schema_statements():
+            tol_ddl = _build_tol_schema_statements()
+            # 先建表（CREATE TABLE IF NOT EXISTS 对旧库不补列），再做 additive 迁移，
+            # 最后建索引——否则引用新列的索引会在 ALTER 之前失败。
+            for ddl_sql in tol_ddl:
+                if ddl_sql.lstrip().upper().startswith("CREATE INDEX"):
+                    continue
                 self._tol_conn.execute(ddl_sql)
+            _tol_migrate_schema(self._tol_conn)
+            for ddl_sql in tol_ddl:
+                if ddl_sql.lstrip().upper().startswith("CREATE INDEX"):
+                    self._tol_conn.execute(ddl_sql)
             for slot_name in TOL_EDITION_SLOTS:
                 self._tol_conn.execute(
                     "INSERT OR IGNORE INTO tol_edition_ledger (tol_domain_slot, tol_generation, tol_updated_at) VALUES (?, ?, ?)",

@@ -13,6 +13,12 @@ from tollappeal.policy_freeze_gate.service import AppealLaneRestrictionService
 from tollappeal.entry_recall.service import AppealLaneRecallService
 from tollappeal.srm_telemetry.service import AppealLaneTelemetryService
 from tollappeal.experiment_router.service import AppealLaneRankerService
+from tollappeal.experiment_router.layer_service import AppealLaneExperimentLayerService
+from tollappeal.experiment_router.layer_contracts import (
+    AppealLaneLayerRatioVersion,
+    tol_canonical_layer_id,
+    tol_resolve_layer_assignment,
+)
 from tollappeal.guardrail_ledger.service import AppealLaneAuditService, AppealLaneStaleReceiptError
 
 
@@ -29,10 +35,11 @@ class AppealRouterPipeline:
         self.tol_recall = AppealLaneRecallService()
         self.tol_telemetry = AppealLaneTelemetryService(conn)
         self.tol_ranker = AppealLaneRankerService(conn)
+        self.tol_layers = AppealLaneExperimentLayerService(conn)
         self.tol_audit = AppealLaneAuditService(conn)
 
     def read_tol_status(self) -> Dict[str, Any]:
-        """汇总数据库模式、表记录数、四维世代与熔断状态。"""
+        """汇总数据库模式、表记录数、四维+配比世代、实验层配比与熔断状态。"""
         with self.tol_lock:
             editions = self.tol_audit.read_tol_editions()
             return {
@@ -44,6 +51,8 @@ class AppealRouterPipeline:
                 "editions": editions.serialize_tol_editions(),
                 "active_schema": self.tol_telemetry.active_tol_schema(),
                 "breaker_tripped": self.tol_ranker.is_tol_breaker_tripped(),
+                "layer_breakers": self.tol_ranker.list_tol_layer_breakers(),
+                "experiment_layers": self.tol_layers.list_layers_payload(),
                 "counts": self.tol_store.fetch_tol_counts(),
             }
 
@@ -59,7 +68,12 @@ class AppealRouterPipeline:
         history: Optional[Sequence[str]] = None,
         export_receipt_path: Optional[Path] = None,
     ) -> Dict[str, Any]:
-        """执行从词典解析、禁售过滤、双路召回、双时点遥测到重排与回执签发的完整链路。"""
+        """执行从词典解析、禁售过滤、双路召回、双时点遥测到重排与回执签发的完整链路。
+
+        绿通拍照快审实验层通过 ``layer`` 入参选择（规范名 ``photo_quick_review``，
+        亦接受"拍照快审"等别名）。司机始终从同一个复核入口拿到 ``routed_entries``
+        引导清单；层配比版本决定哈希阈值与护栏期望配比，同层同版同主体分组恒定。
+        """
         with self.tol_lock:
             parsed = self.tol_lexicon.parse_tol_request(
                 query_text,
@@ -79,15 +93,40 @@ class AppealRouterPipeline:
                 visibility,
                 zone,
             )
-            bundle = self.tol_telemetry.resolve_tol_bundle(items, at)
+
+            # 解析实验层与"当时生效"的配比版本（一成 v1 / 五成 v2 …）。
+            tol_layer_raw = str(layer or "").strip()
+            tol_layer_id = tol_canonical_layer_id(tol_layer_raw) if tol_layer_raw else ""
+            tol_layer_spec: Optional[AppealLaneLayerRatioVersion] = None
+            tol_layer_versions: Dict[str, int] = {}
+            if tol_layer_id:
+                tol_layer_spec = self.tol_layers.resolve_layer_spec(tol_layer_id, at)
+                if tol_layer_spec is None:
+                    # 未登记配比的自定义层：沿用 M6 历史 50% 环参数（临时版本，不落账）。
+                    tol_layer_spec = AppealLaneLayerRatioVersion(
+                        tol_layer_id=tol_layer_id,
+                        tol_version=1,
+                        tol_ratio=0.5,
+                        tol_persisted=False,
+                    )
+                tol_layer_versions = self.tol_layers.current_version_map()
+
+            bundle = self.tol_telemetry.resolve_tol_bundle(
+                items,
+                at,
+                tol_layer=tol_layer_id,
+                tol_layer_service=self.tol_layers if tol_layer_id else None,
+            )
             plan = self.tol_ranker.rank_tol_candidates(
                 recall_res,
                 items,
                 bundle,
                 limit,
                 subject_id,
-                layer,
+                tol_layer_raw,
                 at,
+                tol_layer_id=tol_layer_id,
+                tol_layer_spec=tol_layer_spec,
             )
             slip = self.tol_audit.issue_tol_receipt(
                 parsed,
@@ -97,6 +136,7 @@ class AppealRouterPipeline:
                 bundle.tol_tel_gen,
                 at,
                 export_receipt_path,
+                tol_layer_versions=tol_layer_versions,
             )
             plan_data = plan.serialize_tol_plan()
             return {
@@ -104,8 +144,14 @@ class AppealRouterPipeline:
                 "evaluated_at": at,
                 "outcome_code": plan_data["outcome_code"],
                 "routed_entries": plan_data["routed_entries"],
+                # 业务语义别名：司机从复核入口拿到的引导清单即 routed_entries。
+                "guidance_checklist": plan_data["routed_entries"],
                 "quota_allocation": plan_data["quota_allocation"],
                 "experiment_arm": plan_data["experiment_arm"],
+                "experiment_layer": plan_data.get("experiment_layer"),
+                "layer_id": plan_data.get("layer_id", tol_layer_id or ""),
+                "ratio_version": plan_data.get("ratio_version", tol_layer_spec.tol_version if tol_layer_spec else 0),
+                "treatment_ratio": plan_data.get("treatment_ratio", tol_layer_spec.tol_ratio if tol_layer_spec else 0.0),
                 "breaker_tripped": plan_data["breaker_tripped"],
                 "breaker_reason": plan_data["breaker_reason"],
                 "grounded_answer": plan_data["grounded_answer"],
@@ -170,13 +216,53 @@ class AppealRouterPipeline:
         with self.tol_lock:
             return self.tol_telemetry.ingest_tol_point(payload, at)
 
-    def trip_tol_breaker(self, reason: str, at: str) -> Dict[str, Any]:
+    def list_experiment_layers(self, at: str = "") -> List[Dict[str, Any]]:
         with self.tol_lock:
-            return self.tol_ranker.trip_tol_breaker(reason, at)
+            return self.tol_layers.list_layers_payload(at)
 
-    def reset_tol_breaker(self, at: str) -> Dict[str, Any]:
+    def publish_experiment_ratio(self, payload: Dict[str, Any], at: str) -> Dict[str, Any]:
+        """签发实验层配比新版本（如拍照快审 10% -> 50%），推进 experiment 世代并使旧回执失效。"""
         with self.tol_lock:
-            return self.tol_ranker.reset_tol_breaker(at)
+            return self.tol_layers.publish_ratio_version(payload, at)
+
+    def preview_experiment_assignment(
+        self,
+        subject_id: str,
+        layer: str,
+        at: str,
+        tripped: bool = False,
+    ) -> Dict[str, Any]:
+        with self.tol_lock:
+            assignment = self.tol_layers.preview_assignment(subject_id, layer, at, tol_tripped=tripped)
+            if assignment is None:
+                # 未登记层：按历史 50% 环给出确定性预览。
+                layer_id = tol_canonical_layer_id(layer)
+                spec = AppealLaneLayerRatioVersion(tol_layer_id=layer_id, tol_version=1, tol_ratio=0.5)
+                assignment = tol_resolve_layer_assignment(subject_id, spec, tripped=tripped)
+            return assignment.serialize_tol_assignment()
+
+    def read_layer_guardrail(self, layer: str, at: str) -> Dict[str, Any]:
+        """返回指定实验层在某时刻按当时配比/窗口计算的版本化护栏摘要。"""
+        with self.tol_lock:
+            tol_layer_id = tol_canonical_layer_id(layer)
+            items = self.tol_catalog.list_tol_items()
+            bundle = self.tol_telemetry.resolve_tol_bundle(
+                items,
+                at,
+                tol_layer=tol_layer_id,
+                tol_layer_service=self.tol_layers if tol_layer_id else None,
+            )
+            payload = bundle.serialize_tol_bundle()
+            payload["layer_id"] = tol_layer_id
+            return payload
+
+    def trip_tol_breaker(self, reason: str, at: str, layer: str = "") -> Dict[str, Any]:
+        with self.tol_lock:
+            return self.tol_ranker.trip_tol_breaker(reason, at, tol_layer=layer)
+
+    def reset_tol_breaker(self, at: str, layer: str = "") -> Dict[str, Any]:
+        with self.tol_lock:
+            return self.tol_ranker.reset_tol_breaker(at, tol_layer=layer)
 
     def verify_tol_receipt(self, receipt_id: str) -> Dict[str, Any]:
         with self.tol_lock:
@@ -190,3 +276,9 @@ class AppealRouterPipeline:
 
 AppealLanePipelineConflictError = AppealLaneCatalogConflictError
 AppealLanePipelineStaleReceiptError = AppealLaneStaleReceiptError
+
+# 配比改版入口的语义别名（同一签发实现，兼容不同调用约定）。
+AppealRouterPipeline.publish_ratio = AppealRouterPipeline.publish_experiment_ratio
+AppealRouterPipeline.set_experiment_ratio = AppealRouterPipeline.publish_experiment_ratio
+AppealRouterPipeline.configure_experiment_layer = AppealRouterPipeline.publish_experiment_ratio
+AppealRouterPipeline.update_layer_ratio = AppealRouterPipeline.publish_experiment_ratio

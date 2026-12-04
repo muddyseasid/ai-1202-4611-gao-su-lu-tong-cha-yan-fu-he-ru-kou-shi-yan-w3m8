@@ -29,8 +29,15 @@ TOL_ROUTES: Tuple[Dict[str, str], ...] = (
     {"method": "POST", "path": "/api/v1/restrictions", "summary": "设置或解除禁售/停权约束"},
     {"method": "POST", "path": "/api/v1/grants", "summary": "更新或撤销会话/文档访问授权"},
     {"method": "POST", "path": "/api/v1/telemetry", "summary": "写入双时点遥测或实验指标读数"},
-    {"method": "POST", "path": "/api/v1/breaker/trip", "summary": "手工触发保护熔断"},
-    {"method": "POST", "path": "/api/v1/breaker/reset", "summary": "重置保护熔断开关"},
+    {"method": "GET", "path": "/api/v1/experiment/layers", "summary": "列出实验层配比版本台账（含拍照快审一成/五成）"},
+    {"method": "GET", "path": "/api/v1/experiment/layers/<layer_id>", "summary": "查询单个实验层的全部配比版本与当时生效版本"},
+    {"method": "POST", "path": "/api/v1/experiment/layers", "summary": "签发实验层配比新版本（调比）并使旧回执失效"},
+    {"method": "POST", "path": "/api/v1/experiment/ratio", "summary": "配比改版别名入口（同 /api/v1/experiment/layers）"},
+    {"method": "GET", "path": "/api/v1/experiment/assignment", "summary": "预览司机在指定层/时刻/版本下的确定性分桶（同层同版一致）"},
+    {"method": "GET", "path": "/api/v1/experiment/guardrail", "summary": "查询指定实验层按当时配比与观测窗口计算的版本化 SRM 护栏"},
+    {"method": "POST", "path": "/api/v1/experiment/config", "summary": "配比配置签发兼容入口（同 /api/v1/experiment/layers）"},
+    {"method": "POST", "path": "/api/v1/breaker/trip", "summary": "手工触发保护熔断（可按 layer 分层）"},
+    {"method": "POST", "path": "/api/v1/breaker/reset", "summary": "重置保护熔断开关（可按 layer 分层）"},
     {"method": "GET", "path": "/api/v1/receipts/<receipt_id>", "summary": "核验历史回执是否仍与在线世代一致"},
     {"method": "POST", "path": "/api/v1/receipts/<receipt_id>/feedback", "summary": "提交绑定回执的业务反馈（陈旧回执返回 409）"},
 )
@@ -154,6 +161,58 @@ class AppealLaneRequestHandler(BaseHTTPRequestHandler):
             self._send_tol_json(HTTPStatus.OK, result)
             return
 
+        if route in ("/api/v1/experiment/layers", "/api/v1/experiments/layers", "/api/v1/experiment/config"):
+            at = qs.get("at", [""])[0]
+            self._send_tol_json(
+                HTTPStatus.OK,
+                {"service": "tollappeal", "layers": self._pipe.list_experiment_layers(at)},
+            )
+            return
+
+        if route == "/api/v1/experiment/assignment":
+            subject_id = qs.get("subject_id", qs.get("subject", qs.get("driver_id", [""])))[0]
+            layer = qs.get("layer", qs.get("layer_id", [""]))[0]
+            at = qs.get("at", ["2026-12-02T10:00:00Z"])[0] or "2026-12-02T10:00:00Z"
+            tripped = qs.get("tripped", ["false"])[0].lower() in ("1", "true", "yes")
+            if not subject_id or not layer:
+                self._send_tol_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "TOL_MISSING_SUBJECT_OR_LAYER", "query": {"subject_id": subject_id, "layer": layer}},
+                )
+                return
+            self._send_tol_json(
+                HTTPStatus.OK,
+                self._pipe.preview_experiment_assignment(subject_id, layer, at, tripped=tripped),
+            )
+            return
+
+        if route == "/api/v1/experiment/guardrail":
+            layer = qs.get("layer", qs.get("layer_id", [""]))[0]
+            at = qs.get("at", ["2026-12-02T10:00:00Z"])[0] or "2026-12-02T10:00:00Z"
+            if not layer:
+                self._send_tol_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "TOL_MISSING_LAYER", "query": {"layer": layer}},
+                )
+                return
+            self._send_tol_json(HTTPStatus.OK, self._pipe.read_layer_guardrail(layer, at))
+            return
+
+        if route.startswith("/api/v1/experiment/layers/"):
+            layer_id = urllib.parse.unquote(route[len("/api/v1/experiment/layers/"):])
+            layer_id = layer_id.strip("/")
+            if layer_id and "/" not in layer_id:
+                cfg = self._pipe.tol_layers.get_layer_config(layer_id)
+                if cfg is None:
+                    self._send_tol_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": "TOL_LAYER_NOT_FOUND", "layer_id": layer_id},
+                    )
+                    return
+                at = qs.get("at", [""])[0]
+                self._send_tol_json(HTTPStatus.OK, {"layer": cfg.serialize_tol_config(at)})
+                return
+
         if route.startswith("/api/v1/receipts/"):
             rid = urllib.parse.unquote(route[len("/api/v1/receipts/"):])
             if "/" not in rid and rid:
@@ -246,13 +305,31 @@ class AppealLaneRequestHandler(BaseHTTPRequestHandler):
                 self._send_tol_json(HTTPStatus.OK, res)
                 return
 
+            if route in (
+                "/api/v1/experiment/layers",
+                "/api/v1/experiment/ratio",
+                "/api/v1/experiment/config",
+                "/api/v1/experiments/layers",
+                "/api/v1/experiments/ratio",
+            ):
+                res = self._pipe.publish_experiment_ratio(body, at=at)
+                self._send_tol_json(HTTPStatus.OK, res)
+                return
+
             if route == "/api/v1/breaker/trip":
-                res = self._pipe.trip_tol_breaker(str(body.get("reason", "TOL_MANUAL_TRIP")), at=at)
+                res = self._pipe.trip_tol_breaker(
+                    str(body.get("reason", "TOL_MANUAL_TRIP")),
+                    at=at,
+                    layer=str(body.get("layer", body.get("layer_id", ""))),
+                )
                 self._send_tol_json(HTTPStatus.OK, res)
                 return
 
             if route == "/api/v1/breaker/reset":
-                res = self._pipe.reset_tol_breaker(at=at)
+                res = self._pipe.reset_tol_breaker(
+                    at=at,
+                    layer=str(body.get("layer", body.get("layer_id", ""))),
+                )
                 self._send_tol_json(HTTPStatus.OK, res)
                 return
 

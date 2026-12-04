@@ -28,7 +28,10 @@ def tol_compare_editions(
 ) -> AppealLaneReceiptCheck:
     tol_bm = tol_bound.serialize_tol_editions()
     tol_lm = tol_live.serialize_tol_editions()
-    tol_diffs: List[str] = [sl for sl in ("lexicon", "catalog", "restriction", "telemetry") if tol_bm[sl] != tol_lm[sl]]
+    tol_diffs: List[str] = [
+        sl for sl in ("lexicon", "catalog", "restriction", "telemetry", "experiment")
+        if tol_bm.get(sl, 1) != tol_lm.get(sl, 1)
+    ]
     if tol_diffs:
         return AppealLaneReceiptCheck(
             tol_receipt_id=tol_receipt_id,

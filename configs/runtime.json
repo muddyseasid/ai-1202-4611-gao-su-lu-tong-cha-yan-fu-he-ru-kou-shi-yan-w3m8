@@ -21,6 +21,14 @@
     "alt_scale": 1000.0,
     "result_field": "routed_entries"
   },
+  "experiment_layers_config": "configs/experiment_layers.json",
+  "photo_quick_review_layer": {
+    "canonical_id": "photo_quick_review",
+    "aliases": ["photo", "photo_quick", "photo_fast_review", "拍照快审", "绿通拍照快审"],
+    "ramp": {"v1": 0.10, "v2": 0.50},
+    "edition_slot": "experiment",
+    "guardrail": "ratio-versioned stratified SRM with per-version observation window and late-arrival gating"
+  },
   "modules": [
     {
       "id": "M1",

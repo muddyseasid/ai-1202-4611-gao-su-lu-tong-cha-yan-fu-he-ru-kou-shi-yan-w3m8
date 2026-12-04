@@ -7,6 +7,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from tollappeal.experiment_router.layer_service import tol_seed_experiment_layers
+
 DEFAULT_TOL_SEED_REL = Path("sample_data/baseline_seed.json")
 DEFAULT_TOL_DIRTY_REL = Path("sample_data/dirty_scenario.json")
 
@@ -58,9 +60,11 @@ def load_tol_baseline_seed(
                 "tol_telemetry_feed",
                 "tol_issued_receipts",
                 "tol_runtime_state",
+                "tol_experiment_layer_versions",
+                "tol_experiment_layer_state",
             ):
                 conn.execute(f"DELETE FROM {tbl}")
-            for slot in ("lexicon", "catalog", "restriction", "telemetry"):
+            for slot in ("lexicon", "catalog", "restriction", "telemetry", "experiment"):
                 conn.execute(
                     "INSERT OR REPLACE INTO tol_edition_ledger (tol_domain_slot, tol_generation, tol_updated_at) VALUES (?, ?, ?)",
                     (slot, 1, init_at),
@@ -83,8 +87,19 @@ def load_tol_baseline_seed(
             )
 
         snapshot_items = []
+        _seed_item_std_keys = {
+            "item_id", "lane_id", "title", "appeal_title", "zone", "plaza_region",
+            "code", "spec_code", "tags", "base_metric", "pass_latency_ms",
+            "base_score", "tol_base_score", "exposure_pos", "is_new",
+            "window_start", "window_end", "extra_meta",
+        }
         for row in payload.get("items", []):
-            extra = dict(row.get("extra_meta", {}))
+            extra = dict(row.get("extra_meta", {}) or {})
+            # 与目录暂存校验一致：顶层 arm/layer 等扩展字段落入 tol_meta，
+            # 供互斥分流按条目所属臂/层过滤与快照回滚保真。
+            for _mk, _mv in row.items():
+                if _mk not in _seed_item_std_keys:
+                    extra[_mk] = _mv
             tags = list(row.get("tags", []))
             conn.execute(
                 "INSERT OR REPLACE INTO tol_active_appeals "
@@ -176,6 +191,10 @@ def load_tol_baseline_seed(
             ("tol_telemetry_schema", "v2", init_at),
         )
 
+        tol_layer_version_count = tol_seed_experiment_layers(
+            conn, payload.get("experiment_layers", []), init_at
+        )
+
     return {
         "seeded": True,
         "lexicon_count": len(payload.get("lexicon", [])),
@@ -183,4 +202,5 @@ def load_tol_baseline_seed(
         "restriction_count": len(payload.get("restrictions", [])),
         "telemetry_count": len(payload.get("telemetry", [])),
         "grant_count": len(payload.get("grants", [])),
+        "experiment_layer_version_count": tol_layer_version_count,
     }

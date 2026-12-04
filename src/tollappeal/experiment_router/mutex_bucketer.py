@@ -1,11 +1,15 @@
 import hashlib
 import math
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from tollappeal.lane_catalog.contracts import AppealLaneCatalogItem
 from tollappeal.entry_recall.contracts import AppealLaneRecallHit
 from tollappeal.srm_telemetry.contracts import AppealLaneResolvedSignal
 from tollappeal.experiment_router.contracts import AppealLaneRankedEntry
+from tollappeal.experiment_router.layer_contracts import (
+    AppealLaneLayerRatioVersion,
+    tol_resolve_layer_assignment,
+)
 
 
 def tol_stable_softmax(tol_logits: Sequence[float], tol_temp: float = 1.0) -> List[float]:
@@ -35,9 +39,17 @@ def tol_select_entries(
     tol_subj: str = "anon",
     tol_layer: str = "tol_layer",
     tol_tripped: bool = False,
+    tol_spec: Optional[AppealLaneLayerRatioVersion] = None,
 ) -> Tuple[List[AppealLaneRankedEntry], str]:
-    tol_raw_arm = tol_hash_bucket_arm(tol_subj, tol_layer)
-    tol_eff_arm = "control" if tol_tripped else tol_raw_arm
+    if tol_spec is not None:
+        # 实验层配比版本路径：层名/盐/主体哈希环不变，阈值取该版本当时配比，
+        # 熔断时生效臂切回 control；同层同版同主体结果恒定。
+        tol_assignment = tol_resolve_layer_assignment(tol_subj or "anon", tol_spec, tol_tripped=tol_tripped)
+        tol_raw_arm = tol_assignment.tol_raw_arm
+        tol_eff_arm = tol_assignment.tol_arm
+    else:
+        tol_raw_arm = tol_hash_bucket_arm(tol_subj, tol_layer)
+        tol_eff_arm = "control" if tol_tripped else tol_raw_arm
     tol_fhits = [h for h in tol_hits if str(tol_imap[h.lane_id].tol_meta.get("arm", tol_eff_arm)) == tol_eff_arm]
     tol_pool = tol_fhits if tol_fhits else list(tol_hits)
     tol_lgs = [(h.tol_rrf * 30.0) + tol_imap[h.lane_id].tol_base_score for h in tol_pool]

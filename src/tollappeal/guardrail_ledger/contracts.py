@@ -8,6 +8,7 @@ class AppealLaneEditionVector:
     tol_cat_g: int
     tol_res_g: int
     tol_tel_g: int
+    tol_exp_g: int = 1
 
     def serialize_tol_editions(self) -> Dict[str, int]:
         return {
@@ -15,6 +16,7 @@ class AppealLaneEditionVector:
             "catalog": self.tol_cat_g,
             "restriction": self.tol_res_g,
             "telemetry": self.tol_tel_g,
+            "experiment": self.tol_exp_g,
         }
 
 
@@ -28,6 +30,7 @@ class GuardrailTicket:
     tol_edition_digest: str
     tol_item_ids: Tuple[str, ...] = field(default_factory=tuple)
     tol_feedback_cnt: int = 0
+    tol_layer_versions: Dict[str, int] = field(default_factory=dict)
 
     def serialize_tol_receipt(self) -> Dict[str, Any]:
         return {
@@ -39,6 +42,8 @@ class GuardrailTicket:
             "edition_digest": self.tol_edition_digest,
             "item_ids": list(self.tol_item_ids),
             "feedback_count": self.tol_feedback_cnt,
+            "layer_versions": dict(self.tol_layer_versions),
+            "ratio_versions": dict(self.tol_layer_versions),
         }
 
 
@@ -50,6 +55,9 @@ class AppealLaneReceiptCheck:
     tol_mismatched: Tuple[str, ...] = field(default_factory=tuple)
     tol_bound_ed: Dict[str, int] = field(default_factory=dict)
     tol_live_ed: Dict[str, int] = field(default_factory=dict)
+    tol_bound_layer_versions: Dict[str, int] = field(default_factory=dict)
+    tol_live_layer_versions: Dict[str, int] = field(default_factory=dict)
+    tol_ratio_mismatched: Tuple[str, ...] = field(default_factory=tuple)
 
     def serialize_tol_check(self) -> Dict[str, Any]:
         return {
@@ -59,4 +67,7 @@ class AppealLaneReceiptCheck:
             "mismatched_slots": list(self.tol_mismatched),
             "bound_editions": dict(self.tol_bound_ed),
             "live_editions": dict(self.tol_live_ed),
+            "bound_layer_versions": dict(self.tol_bound_layer_versions),
+            "live_layer_versions": dict(self.tol_live_layer_versions),
+            "ratio_mismatched_layers": list(self.tol_ratio_mismatched),
         }

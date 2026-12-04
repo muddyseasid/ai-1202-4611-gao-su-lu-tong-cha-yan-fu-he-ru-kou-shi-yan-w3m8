@@ -1,0 +1,42 @@
+{
+  "service": "tollappeal",
+  "schema": "tollappeal.experiment_layers/v1",
+  "comment": "绿通拍照快审实验层配比改版台账配置：v1 一成(10%)基线，放量评审后签发 v2 五成(50%)。运行期通过 POST /api/v1/experiment/layers 或 `tollappeal set-ratio` 签发新版本并推进 experiment 世代；旧会话回执随即失效。",
+  "layers": [
+    {
+      "layer_id": "photo_quick_review",
+      "display_name": "绿通拍照快审实验层",
+      "canonical_aliases": [
+        "photo",
+        "photo_quick",
+        "photo_fast_review",
+        "拍照快审",
+        "绿通拍照快审"
+      ],
+      "salt": "tol-exp-v1",
+      "guardrail": {
+        "srm_limit": 6.635,
+        "error_rate_limit": 0.05,
+        "rule": "按样本采样当时生效的配比版本与观测窗口分层核算卡方；正常调比不熔断，偏斜越界切回对照"
+      },
+      "versions": [
+        {
+          "version": 1,
+          "ratio": 0.10,
+          "effective_from": "2026-12-01T00:00:00Z",
+          "window_hours": 0.0,
+          "label": "一成放量",
+          "published_at": "2026-12-01T00:00:00Z"
+        },
+        {
+          "version": 2,
+          "ratio": 0.50,
+          "effective_from": "2026-12-03T00:00:00Z",
+          "window_hours": 6.0,
+          "label": "扩至五成（新版短窗口 6h，晚到样本按采样世代归因）",
+          "published_at": "2026-12-03T00:00:00Z"
+        }
+      ]
+    }
+  ]
+}

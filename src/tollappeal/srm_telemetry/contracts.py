@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -13,6 +13,9 @@ class AppealLaneTelemetryPoint:
     tol_exp_arm: str = ""
     tol_arm_impr: int = 0
     tol_arm_fail: int = 0
+    tol_layer: str = ""
+    tol_ratio_version: Optional[int] = None
+    tol_expected_ratio: Optional[float] = None
 
     def serialize_tol_point(self) -> Dict[str, Any]:
         return {
@@ -25,6 +28,9 @@ class AppealLaneTelemetryPoint:
             "arm": self.tol_exp_arm,
             "exposures": self.tol_arm_impr,
             "failures": self.tol_arm_fail,
+            "layer": self.tol_layer,
+            "ratio_version": self.tol_ratio_version,
+            "expected_ratio": self.tol_expected_ratio,
         }
 
 
@@ -61,6 +67,10 @@ class AppealLaneGuardrailSummary:
     tol_fail_rate: float = 0.0
     tol_breached: bool = False
     tol_breach_msg: str = ""
+    tol_expected_ratio: float = 0.5
+    tol_window_hours: float = 0.0
+    tol_versioned: bool = False
+    tol_strata: Tuple[Dict[str, Any], ...] = field(default_factory=tuple)
 
     def serialize_tol_guardrail(self) -> Dict[str, Any]:
         return {
@@ -71,6 +81,10 @@ class AppealLaneGuardrailSummary:
             "failure_rate": round(self.tol_fail_rate, 6),
             "breached": self.tol_breached,
             "breach_reason": self.tol_breach_msg,
+            "expected_treatment_ratio": round(self.tol_expected_ratio, 6),
+            "observation_window_hours": self.tol_window_hours,
+            "ratio_versioned": self.tol_versioned,
+            "strata": [dict(s) for s in self.tol_strata],
         }
 
 

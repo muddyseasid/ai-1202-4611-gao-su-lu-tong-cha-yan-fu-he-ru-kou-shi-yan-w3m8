@@ -3,6 +3,23 @@
 from tollappeal.db_store import TollAuditLedger, resolve_tol_db_path
 from tollappeal.pipeline import AppealRouterPipeline
 from tollappeal.seed_loader import load_tol_baseline_seed, load_tol_dirty_bundle
+from tollappeal.experiment_router.layer_contracts import (
+    TOL_PHOTO_QUICK_REVIEW_LAYER,
+    AppealLaneLayerAssignment,
+    AppealLaneLayerConfig,
+    AppealLaneLayerRatioVersion,
+    tol_canonical_layer_id,
+    tol_parse_treatment_ratio,
+    tol_resolve_layer_assignment,
+)
+from tollappeal.experiment_router.layer_service import (
+    AppealLaneExperimentLayerService,
+    AppealLaneRatioConfigService,
+)
+from tollappeal.srm_telemetry.guardrail_stats import (
+    tol_compute_layer_guardrail,
+    tol_compute_versioned_srm_guardrail,
+)
 
 PACKAGE_NAME = "tollappeal"
 SERVICE_TITLE = "高速绿通查验复核入口实验"
@@ -39,11 +56,22 @@ __all__ = [
     "PACKAGE_NAME",
     "RESULT_COLLECTION_KEY",
     "SERVICE_TITLE",
+    "TOL_PHOTO_QUICK_REVIEW_LAYER",
     "ZONE_FIELD",
-    "TollAuditLedger",
+    "AppealLaneExperimentLayerService",
+    "AppealLaneLayerAssignment",
+    "AppealLaneLayerConfig",
+    "AppealLaneLayerRatioVersion",
+    "AppealLaneRatioConfigService",
     "AppealRouterPipeline",
+    "TollAuditLedger",
     "describe_tol_package",
     "load_tol_baseline_seed",
     "load_tol_dirty_bundle",
     "resolve_tol_db_path",
+    "tol_canonical_layer_id",
+    "tol_compute_layer_guardrail",
+    "tol_compute_versioned_srm_guardrail",
+    "tol_parse_treatment_ratio",
+    "tol_resolve_layer_assignment",
 ]

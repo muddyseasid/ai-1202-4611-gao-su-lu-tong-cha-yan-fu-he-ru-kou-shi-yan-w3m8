@@ -173,6 +173,25 @@
       "failures": 120
     }
   ],
+  "experiment_layers": [
+    {
+      "layer_id": "photo_quick_review",
+      "display_name": "绿通拍照快审实验层",
+      "salt": "tol-exp-v1",
+      "versions": [
+        {
+          "version": 1,
+          "ratio": 0.10,
+          "effective_from": "2026-12-01T00:00:00Z",
+          "window_hours": 0.0,
+          "srm_limit": 6.635,
+          "err_limit": 0.05,
+          "label": "拍照快审一成放量基线",
+          "published_at": "2026-12-01T00:00:00Z"
+        }
+      ]
+    }
+  ],
   "queries": {
     "normal": {
       "text": "活鱼水车申诉 水产",

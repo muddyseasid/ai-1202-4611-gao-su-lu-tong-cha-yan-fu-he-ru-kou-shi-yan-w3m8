@@ -58,9 +58,15 @@ class AppealLaneRankingPlan:
     tol_tripped: bool = False
     tol_trip_msg: str = ""
     tol_answer: str = ""
+    tol_layer_id: str = ""
+    tol_ratio_version: int = 0
+    tol_treatment_ratio: float = 0.0
+    tol_bucket_slot: int = -1
+    tol_raw_arm: str = ""
+    tol_sticky_key: str = ""
 
     def serialize_tol_plan(self) -> Dict[str, Any]:
-        return {
+        tol_data: Dict[str, Any] = {
             "outcome_code": self.tol_outcome_code,
             "routed_entries": [e.serialize_tol_entry() for e in self.tol_entries],
             "quota_allocation": dict(self.tol_quotas),
@@ -69,3 +75,18 @@ class AppealLaneRankingPlan:
             "breaker_reason": self.tol_trip_msg,
             "grounded_answer": self.tol_answer,
         }
+        if self.tol_layer_id:
+            tol_data["experiment_layer"] = {
+                "layer_id": self.tol_layer_id,
+                "version": self.tol_ratio_version,
+                "ratio_version": self.tol_ratio_version,
+                "treatment_ratio": round(self.tol_treatment_ratio, 6),
+                "bucket_slot": self.tol_bucket_slot,
+                "raw_arm": self.tol_raw_arm,
+                "arm": self.tol_exp_arm,
+                "sticky_key": self.tol_sticky_key,
+            }
+            tol_data["layer_id"] = self.tol_layer_id
+            tol_data["ratio_version"] = self.tol_ratio_version
+            tol_data["treatment_ratio"] = round(self.tol_treatment_ratio, 6)
+        return tol_data
